@@ -97,7 +97,7 @@ docker run -d \
 
 ## SaaS 托管版 — 已上线 🚀
 
-**不想折腾部署？30 秒注册即可使用** 👉 **[wechatrss.waytomaster.com](https://wechatrss.waytomaster.com)**
+**不想折腾部署？30 秒注册即可使用** 👉 **[wechatrss.waytomaster.com](https://wechatrss.waytomaster.com/?utm_source=github&utm_medium=readme&utm_campaign=wechat-download-api)**
 
 搜索公众号名称，拿到 RSS 链接，丢进你的阅读器——Feedly、Inoreader、NetNewsWire 全部兼容。
 
@@ -869,7 +869,7 @@ Cookie 登录有效期约 4 天，系统会：
 
 - **GitHub Issues**: [提交问题](https://github.com/tmwgsicp/wechat-download-api/issues)
 - **邮箱**: creator@waytomaster.com
-- **SaaS 托管版**: [wechatrss.waytomaster.com](https://wechatrss.waytomaster.com)
+- **SaaS 托管版**: [wechatrss.waytomaster.com](https://wechatrss.waytomaster.com/?utm_source=github&utm_medium=readme&utm_campaign=wechat-download-api)
 
 ---
 
