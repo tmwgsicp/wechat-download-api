@@ -9,6 +9,8 @@ import logging
 from typing import Dict, List
 from urllib.parse import quote
 
+from utils.html_tags import strip_elements
+
 logger = logging.getLogger(__name__)
 
 
@@ -66,6 +68,9 @@ def process_article_content(html: str, proxy_base_url: str = None) -> Dict:
     }
 
 
+_DIV_TAG_RE = re.compile(r'(</div\s*>)|<div[\s>/]', re.IGNORECASE)
+
+
 def _extract_div_inner(html: str, open_tag_pattern: str) -> str:
     """
     Extract the inner HTML of a <div> matched by open_tag_pattern,
@@ -77,25 +82,16 @@ def _extract_div_inner(html: str, open_tag_pattern: str) -> str:
 
     start = m.end()
     depth = 1
-    pos = start
-    open_re = re.compile(r'<div[\s>/]', re.IGNORECASE)
-    close_re = re.compile(r'</div\s*>', re.IGNORECASE)
-
-    while depth > 0 and pos < len(html):
-        next_open = open_re.search(html, pos)
-        next_close = close_re.search(html, pos)
-
-        if next_close is None:
-            break
-
-        if next_open and next_open.start() < next_close.start():
-            depth += 1
-            pos = next_open.end()
-        else:
+    # One left-to-right pass over open/close tags keeps this linear; searching
+    # for the next open and the next close separately rescans the tail on every
+    # nested <div> and is quadratic on deeply nested input.
+    for tag in _DIV_TAG_RE.finditer(html, start):
+        if tag.group(1):
             depth -= 1
             if depth == 0:
-                return html[start:next_close.start()].strip()
-            pos = next_close.end()
+                return html[start:tag.start()].strip()
+        else:
+            depth += 1
 
     return html[start:].strip()
 
@@ -148,38 +144,38 @@ def extract_content(html: str) -> str:
         logger.info("audio extract returned empty, fallthrough to standard patterns")
 
     # Pattern 1: id="js_content" (most common)
-    content = _extract_div_inner(html, r'<div[^>]*\bid=["\']js_content["\'][^>]*>')
+    content = _extract_div_inner(html, r'<div[^<>]*\bid=["\']js_content["\'][^<>]*>')
     if content:
         return content
 
     # Pattern 2: class contains rich_media_content
-    content = _extract_div_inner(html, r'<div[^>]*\bclass=["\'][^"\']*rich_media_content[^"\']*["\'][^>]*>')
+    content = _extract_div_inner(html, r'<div[^<>]*\bclass=["\'][^"\'<>]*rich_media_content[^"\'<>]*["\'][^<>]*>')
     if content:
         return content
 
     # Pattern 3: id="page-content" (government/institutional accounts)
-    content = _extract_div_inner(html, r'<div[^>]*\bid=["\']page-content["\'][^>]*>')
+    content = _extract_div_inner(html, r'<div[^<>]*\bid=["\']page-content["\'][^<>]*>')
     if content:
         return content
 
     # Pattern 4: class contains rich_media_area_primary_inner
-    content = _extract_div_inner(html, r'<div[^>]*\bclass=["\'][^"\']*rich_media_area_primary_inner[^"\']*["\'][^>]*>')
+    content = _extract_div_inner(html, r'<div[^<>]*\bclass=["\'][^"\'<>]*rich_media_area_primary_inner[^"\'<>]*["\'][^<>]*>')
     if content:
         return content
 
     # Pattern 5: id="js_article" (alternative article container)
-    content = _extract_div_inner(html, r'<div[^>]*\bid=["\']js_article["\'][^>]*>')
+    content = _extract_div_inner(html, r'<div[^<>]*\bid=["\']js_article["\'][^<>]*>')
     if content:
         return content
 
     # [2026-05-25] Pattern 6: id="page_content" (underscore variant,
     # was matched by has_article_content but missed by extract_content)
-    content = _extract_div_inner(html, r'<div[^>]*\bid=["\']page_content["\'][^>]*>')
+    content = _extract_div_inner(html, r'<div[^<>]*\bid=["\']page_content["\'][^<>]*>')
     if content:
         return content
 
     # [2026-05-25] Pattern 7: class="rich_media_area_primary" (no _inner suffix)
-    content = _extract_div_inner(html, r'<div[^>]*\bclass=["\'][^"\']*rich_media_area_primary[^"\']*["\'][^>]*>')
+    content = _extract_div_inner(html, r'<div[^<>]*\bclass=["\'][^"\'<>]*rich_media_area_primary[^"\'<>]*["\'][^<>]*>')
     if content:
         return content
 
@@ -198,7 +194,7 @@ def extract_images_in_order(content: str) -> List[str]:
     images = []
     
     # 提取所有 <img> 标签（按 HTML 中的顺序）
-    img_pattern = re.compile(r'<img[^>]*>', re.IGNORECASE)
+    img_pattern = re.compile(r'<img[^<>]*>', re.IGNORECASE)
     
     for img_tag in img_pattern.finditer(content):
         img_html = img_tag.group(0)
@@ -287,7 +283,7 @@ def proxy_all_images(content: str, proxy_base_url: str) -> str:
     
     # 替换所有 <img> 标签
     content = re.sub(
-        r'<img[^>]*>',
+        r'<img[^<>]*>',
         replace_img_tag,
         content,
         flags=re.IGNORECASE
@@ -326,13 +322,13 @@ def clean_html(content: str) -> str:
     """
     
     # 移除 <script> 标签
-    content = re.sub(r'<script[^>]*>.*?</script>', '', content, flags=re.DOTALL | re.IGNORECASE)
+    content = strip_elements(content, ('script',))
     
     # 移除 <style> 标签（可选，保留可以保持样式）
     # content = re.sub(r'<style[^>]*>.*?</style>', '', content, flags=re.DOTALL | re.IGNORECASE)
     
     # 移除空段落
-    content = re.sub(r'<p[^>]*>\s*</p>', '', content, flags=re.IGNORECASE)
+    content = re.sub(r'<p[^<>]*>\s*</p>', '', content, flags=re.IGNORECASE)
     
     # 移除多余空白
     content = re.sub(r'\n\s*\n', '\n', content)
@@ -345,12 +341,12 @@ def html_to_text(html: str) -> str:
     import html as html_module
     
     # 移除图片标签
-    text = re.sub(r'<img[^>]*>', '', html, flags=re.IGNORECASE)
+    text = re.sub(r'<img[^<>]*>', '', html, flags=re.IGNORECASE)
     
     # 移除其他标签
     text = re.sub(r'<br\s*/?>', '\n', text, flags=re.IGNORECASE)
     text = re.sub(r'</(?:p|div|section|h[1-6])>', '\n', text, flags=re.IGNORECASE)
-    text = re.sub(r'<[^>]+>', '', text)
+    text = re.sub(r'<[^<>]+>', '', text)
     
     # HTML 实体解码
     text = html_module.unescape(text)

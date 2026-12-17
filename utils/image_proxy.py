@@ -38,7 +38,7 @@ def to_direct_wechat_images(html: str) -> str:
             return tag
         return '<img referrerpolicy="no-referrer"' + tag[4:]
 
-    return re.sub(r'<img\b[^>]*>', _add_rp, html, flags=re.IGNORECASE)
+    return re.sub(r'<img\b[^<>]*>', _add_rp, html, flags=re.IGNORECASE)
 
 
 def proxy_image_url(url: str, base_url: str) -> str:

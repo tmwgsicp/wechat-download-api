@@ -37,6 +37,7 @@ from fastapi.responses import Response
 from utils import rss_store
 from routes.feed import _build_article_markdown, _safe_md_filename
 from utils.export_render import inline_images, render_pdf
+from utils.html_tags import strip_elements
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -184,7 +185,6 @@ async def export_account_html(
 # xhtml2pdf(reportlab) 不认 CSS 关键字(color:initial/inherit/unset、var()…)会直接抛错崩掉整份 PDF；
 # 且微信那堆内联样式 xhtml2pdf 本就基本忽略、还会导致图文重叠。故 PDF 前剥掉内联 style 与 style/script 块，
 # 只留语义 HTML，交给下方干净 CSS 渲染（更稳更整齐）。
-_PDF_STRIP_BLOCK = re.compile(r'<(style|script)\b[^>]*>.*?</\1>', re.IGNORECASE | re.DOTALL)
 _PDF_STRIP_STYLEATTR = re.compile(r'\sstyle\s*=\s*"[^"]*"', re.IGNORECASE)
 _PDF_STRIP_STYLEATTR2 = re.compile(r"\sstyle\s*=\s*'[^']*'", re.IGNORECASE)
 
@@ -192,13 +192,13 @@ _PDF_STRIP_STYLEATTR2 = re.compile(r"\sstyle\s*=\s*'[^']*'", re.IGNORECASE)
 def _strip_css_for_pdf(html: str) -> str:
     if not html:
         return html
-    html = _PDF_STRIP_BLOCK.sub("", html)
+    html = strip_elements(html, ("style", "script"))
     html = _PDF_STRIP_STYLEATTR.sub("", html)
     html = _PDF_STRIP_STYLEATTR2.sub("", html)
     return html
 
 
-_PDF_IMG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+_PDF_IMG_RE = re.compile(r"<img\b[^<>]*>", re.IGNORECASE)
 _PDF_DATAURI_RE = re.compile(r'src="(data:image/[^;]+;base64,[^"]+)"', re.IGNORECASE)
 _PDF_WH_RE = re.compile(r'\s(?:width|height)="[^"]*"', re.IGNORECASE)
 

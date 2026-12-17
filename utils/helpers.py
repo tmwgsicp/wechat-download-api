@@ -13,13 +13,15 @@ import re
 from typing import Dict, Optional
 from urllib.parse import urlparse, parse_qs
 
+from utils.html_tags import element_inner, element_text, first_line_enclosed, has_class, iter_tags, strip_elements
+
 def html_to_text(html: str) -> str:
     """将 HTML 转为可读纯文本"""
     import html as html_module
     text = re.sub(r'<br\s*/?\s*>', '\n', html, flags=re.IGNORECASE)
     text = re.sub(r'</(?:p|div|section|h[1-6]|tr|li|blockquote)>', '\n', text, flags=re.IGNORECASE)
-    text = re.sub(r'<hr[^>]*>', '\n---\n', text, flags=re.IGNORECASE)
-    text = re.sub(r'<[^>]+>', '', text)
+    text = re.sub(r'<hr[^<>]*>', '\n---\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'<[^<>]+>', '', text)
     text = html_module.unescape(text)
     text = re.sub(r'[ \t]+', ' ', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
@@ -94,11 +96,11 @@ def is_audio_message(html: str) -> bool:
     import re
     
     # 匹配实际的音频标签：<mp-common-mpaudio ...>
-    if re.search(r'<mp-common-mpaudio[^>]*>', html, re.IGNORECASE):
+    if re.search(r'<mp-common-mpaudio[^<>]*>', html, re.IGNORECASE):
         return True
     
     # 匹配实际的音频容器：<div id="js_editor_audio_...">
-    if re.search(r'<div[^>]+id=["\']js_editor_audio[^"\']*["\']', html, re.IGNORECASE):
+    if any(attrs.get('id', '').startswith('js_editor_audio') for _, attrs in iter_tags(html, 'div')):
         return True
     
     return False
@@ -174,7 +176,7 @@ def _extract_image_text_content(html: str) -> Dict:
     # 提取文字描述
     desc = ''
     # 方法1: meta description
-    desc_match = re.search(r'<meta\s+name="description"\s+content="([^"]*)"', html)
+    desc_match = re.search(r'<meta\s+name="description"\s+content="([^"<]*)"', html)
     if desc_match:
         desc = desc_match.group(1)
         # 处理 \x26 编码（微信的双重编码：\x26lt; -> &lt; -> <）
@@ -183,7 +185,7 @@ def _extract_image_text_content(html: str) -> Dict:
         # 二次 unescape 处理双重编码
         desc = html_module.unescape(desc)
         # 清理 HTML 标签残留
-        desc = re.sub(r'<[^>]+>', '', desc)
+        desc = re.sub(r'<[^<>]+>', '', desc)
         desc = desc.replace('\\x0a', '\n').replace('\\n', '\n')
 
     # 方法2: content_desc
@@ -280,7 +282,7 @@ def _extract_short_content(html: str) -> Dict:
     # og:title fallback (少数公众号把正文塞 og:title, 如部分 AI 周报)
     if not text:
         og_m = re.search(
-            r'<meta\s+property=["\']og:title["\']\s+content=["\']([^"\']{30,})["\']',
+            r'<meta\s+property=["\']og:title["\']\s+content=["\']([^"\'<]{30,})["\']',
             html,
         )
         if og_m:
@@ -289,7 +291,7 @@ def _extract_short_content(html: str) -> Dict:
     # og:description fallback
     if not text:
         og_d = re.search(
-            r'<meta\s+property=["\']og:description["\']\s+content=["\']([^"\']{30,})["\']',
+            r'<meta\s+property=["\']og:description["\']\s+content=["\']([^"\'<]{30,})["\']',
             html,
         )
         if og_d:
@@ -304,7 +306,7 @@ def _extract_short_content(html: str) -> Dict:
             images.append(img_url)
     if not images:
         og_i = re.search(
-            r'<meta\s+property=["\']og:image["\']\s+content=["\']([^"\']+)["\']', html,
+            r'<meta\s+property=["\']og:image["\']\s+content=["\']([^"\'<]+)["\']', html,
         )
         if og_i:
             url = og_i.group(1)
@@ -332,6 +334,41 @@ def _extract_short_content(html: str) -> Dict:
     }
 
 
+_SCRIPT_BLOCK_RE = re.compile(r'<script[^<>]*>', re.IGNORECASE)
+_SCRIPT_CLOSE_RE = re.compile(r'</script>', re.IGNORECASE)
+
+
+def _js_content_before_script(html: str) -> Optional[str]:
+    """Inner HTML of div#js_content up to the first <script> that has a </script> after it."""
+    tag = next((m for m, attrs in iter_tags(html, 'div') if attrs.get('id') == 'js_content'), None)
+    if tag is None:
+        return None
+    script = _SCRIPT_BLOCK_RE.search(html, tag.end())
+    if script is None or not _SCRIPT_CLOSE_RE.search(html, script.end()):
+        return None
+    return html[tag.end():script.start()]
+
+
+_DIV_CLOSE_RE = re.compile(r'</div\s*>', re.IGNORECASE)
+# Anchored, no leading \s*: whitespace is skipped by the caller before this runs,
+# so the pattern cannot backtrack over a whitespace run (keeps it linear).
+_AFTER_JS_CONTENT_RE = re.compile(r'(?:<script|<div[^<>]*class=["\']rich_media_tool)', re.IGNORECASE)
+
+
+def _js_content_before_tools(html: str) -> Optional[str]:
+    """Inner HTML of div#js_content up to the first </div> followed by a script or the toolbar."""
+    tag = next((m for m, attrs in iter_tags(html, 'div') if attrs.get('id') == 'js_content'), None)
+    if tag is None:
+        return None
+    for close in _DIV_CLOSE_RE.finditer(html, tag.end()):
+        pos = close.end()
+        while pos < len(html) and html[pos].isspace():
+            pos += 1
+        if _AFTER_JS_CONTENT_RE.match(html, pos):
+            return html[tag.end():close.start()]
+    return None
+
+
 def _extract_audio_content(html: str) -> Dict:
     """
     Extract audio content from WeChat voice articles.
@@ -345,45 +382,29 @@ def _extract_audio_content(html: str) -> Dict:
 
     audio_items = []
 
-    # Pattern 1: <mpvoice voice_encode_fileid="..." name="..." .../>
-    for m in re.finditer(
-        r'<mpvoice[^>]*voice_encode_fileid=["\']([^"\']+)["\'][^>]*/?>',
-        html, re.IGNORECASE
-    ):
-        fileid = m.group(1)
-        name_m = re.search(r'name=["\']([^"\']*)["\']', m.group(0))
-        name = html_module.unescape(name_m.group(1)) if name_m else ''
-        play_length_m = re.search(r'play_length=["\'](\d+)["\']', m.group(0))
-        duration = int(play_length_m.group(1)) if play_length_m else 0
-        audio_url = f"https://res.wx.qq.com/voice/getvoice?mediaid={fileid}"
-        audio_items.append({'name': name, 'url': audio_url, 'duration': duration})
-
-    # Pattern 2: mp-common-mpaudio with voice_encode_fileid in data or attributes
-    if not audio_items:
-        for m in re.finditer(
-            r'<mp-common-mpaudio[^>]*voice_encode_fileid=["\']([^"\']+)["\'][^>]*>',
-            html, re.IGNORECASE
-        ):
-            fileid = m.group(1)
-            name_m = re.search(r'name=["\']([^"\']*)["\']', m.group(0))
-            name = html_module.unescape(name_m.group(1)) if name_m else ''
-            play_length_m = re.search(r'play_length=["\'](\d+)["\']', m.group(0))
-            duration = int(play_length_m.group(1)) if play_length_m else 0
+    # <mpvoice> first; <mp-common-mpaudio> only when the page has no <mpvoice>.
+    for tag_name in ('mpvoice', 'mp-common-mpaudio'):
+        for _, attrs in iter_tags(html, tag_name):
+            fileid = attrs.get('voice_encode_fileid', '')
+            if not fileid:
+                continue
+            name = html_module.unescape(attrs.get('name', ''))
+            play_length = attrs.get('play_length', '')
+            duration = int(play_length) if play_length.isascii() and play_length.isdigit() else 0
             audio_url = f"https://res.wx.qq.com/voice/getvoice?mediaid={fileid}"
             audio_items.append({'name': name, 'url': audio_url, 'duration': duration})
+        if audio_items:
+            break
 
     # Build HTML content
     html_parts = []
 
     # Extract surrounding text from js_content (some audio articles have text too)
     text_content = ''
-    js_match = re.search(
-        r'<div[^>]*id=["\']js_content["\'][^>]*>([\s\S]*?)</div>\s*(?:<script|<div[^>]*class=["\']rich_media_tool)',
-        html, re.IGNORECASE
-    )
-    if js_match:
+    js_inner = _js_content_before_tools(html)
+    if js_inner is not None:
         try:
-            soup = BeautifulSoup(js_match.group(1), 'html.parser')
+            soup = BeautifulSoup(js_inner, 'html.parser')
             for tag in soup.find_all(['mpvoice', 'mp-common-mpaudio']):
                 tag.decompose()
             text_content = soup.get_text(separator='\n', strip=True)
@@ -447,7 +468,7 @@ def _extract_audio_share_content(html: str) -> Dict:
     # 提取标题
     title = ''
     title_match = (
-        re.search(r'<meta\s+property="og:title"\s+content="([^"]+)"', html) or
+        re.search(r'<meta\s+property="og:title"\s+content="([^"<]+)"', html) or
         re.search(r"window\.msg_title\s*=\s*window\.title\s*=\s*'([^']*)'", html)
     )
     if title_match:
@@ -456,7 +477,7 @@ def _extract_audio_share_content(html: str) -> Dict:
     # 提取作者
     author = ''
     author_match = (
-        re.search(r'<meta\s+property="og:article:author"\s+content="([^"]+)"', html) or
+        re.search(r'<meta\s+property="og:article:author"\s+content="([^"<]+)"', html) or
         re.search(r'var\s+nickname\s*=\s*"([^"]+)"', html)
     )
     if author_match:
@@ -464,7 +485,7 @@ def _extract_audio_share_content(html: str) -> Dict:
     
     # 提取封面图(如果有)
     images = []
-    og_image_match = re.search(r'<meta\s+property="og:image"\s+content="([^"]+)"', html)
+    og_image_match = re.search(r'<meta\s+property="og:image"\s+content="([^"<]+)"', html)
     if og_image_match:
         img_url = og_image_match.group(1)
         if img_url and ('mmbiz' in img_url or img_url.startswith('http')):
@@ -544,44 +565,45 @@ def extract_article_info(html: str, params: Optional[Dict] = None) -> Dict:
 
     title = ''
     # 图文消息的标题通常在 window.msg_title 中
+    is_title = lambda attrs: has_class(attrs, 'rich_media_title')
     title_match = (
-        re.search(r'<h1[^>]*class=[^>]*rich_media_title[^>]*>([\s\S]*?)</h1>', html, re.IGNORECASE) or
-        re.search(r'<h2[^>]*class=[^>]*rich_media_title[^>]*>([\s\S]*?)</h2>', html, re.IGNORECASE) or
+        element_inner(html, 'h1', is_title) or
+        element_inner(html, 'h2', is_title) or
         re.search(r"var\s+msg_title\s*=\s*'([^']+)'\.html\(false\)", html) or
         re.search(r"window\.msg_title\s*=\s*window\.title\s*=\s*'([^']*)'", html) or
-        re.search(r'<meta\s+property="og:title"\s+content="([^"]+)"', html) or
+        re.search(r'<meta\s+property="og:title"\s+content="([^"<]+)"', html) or
         re.search(r"msg_title:\s*JsDecode\('([^']+)'\)", html)
     )
 
     if title_match:
-        title = title_match.group(1)
+        title = title_match if isinstance(title_match, str) else title_match.group(1)
         title = _jsdecode_unescape(title)
-        title = re.sub(r'<[^>]+>', '', title)
+        title = re.sub(r'<[^<>]+>', '', title)
         title = title.replace('&quot;', '"').replace('&amp;', '&').strip()
 
     author = ''
     author_match = (
-        re.search(r'<a[^>]*id="js_name"[^>]*>([\s\S]*?)</a>', html, re.IGNORECASE) or
+        element_inner(html, 'a', lambda attrs: attrs.get('id') == 'js_name') or
         re.search(r'var\s+nickname\s*=\s*"([^"]+)"', html) or
-        re.search(r'<meta\s+property="og:article:author"\s+content="([^"]+)"', html) or
-        re.search(r'<a[^>]*class=[^>]*rich_media_meta_nickname[^>]*>([^<]+)</a>', html, re.IGNORECASE)
+        re.search(r'<meta\s+property="og:article:author"\s+content="([^"<]+)"', html) or
+        element_text(html, 'a', lambda attrs: has_class(attrs, 'rich_media_meta_nickname'))
     )
 
     if author_match:
-        author = author_match.group(1)
-        author = re.sub(r'<[^>]+>', '', author).strip()
+        author = author_match if isinstance(author_match, str) else author_match.group(1)
+        author = re.sub(r'<[^<>]+>', '', author).strip()
 
     publish_time = 0
     time_match = (
         re.search(r'var\s+publish_time\s*=\s*"(\d+)"', html) or
         re.search(r'var\s+ct\s*=\s*"(\d+)"', html) or
         re.search(r"var\s+ct\s*=\s*'(\d+)'", html) or
-        re.search(r'<em[^>]*id="publish_time"[^>]*>([^<]+)</em>', html)
+        element_text(html, 'em', lambda attrs: attrs.get('id') == 'publish_time')
     )
 
     if time_match:
         try:
-            publish_time = int(time_match.group(1))
+            publish_time = int(time_match if isinstance(time_match, str) else time_match.group(1))
         except (ValueError, TypeError):
             pass
 
@@ -617,14 +639,14 @@ def extract_article_info(html: str, params: Optional[Dict] = None) -> Dict:
         images = []
 
         # 方法1: 匹配 id="js_content"
-        content_match = re.search(r'<div[^>]*id="js_content"[^>]*>([\s\S]*?)<script[^>]*>[\s\S]*?</script>', html, re.IGNORECASE)
+        content_match = _js_content_before_script(html)
 
         if not content_match:
             # 方法2: 匹配 class包含rich_media_content
-            content_match = re.search(r'<div[^>]*class="[^"]*rich_media_content[^"]*"[^>]*>([\s\S]*?)</div>', html, re.IGNORECASE)
+            content_match = element_inner(html, 'div', lambda attrs: has_class(attrs, 'rich_media_content'))
 
-        if content_match and content_match.group(1):
-            content = content_match.group(1).strip()
+        if content_match:
+            content = content_match.strip()
         else:
             # 方法3: 手动截取
             js_content_pos = html.find('id="js_content"')
@@ -635,20 +657,20 @@ def extract_article_info(html: str, params: Optional[Dict] = None) -> Dict:
                     content = html[start:script_pos].strip()
         if content:
             # 提取data-src属性
-            img_regex = re.compile(r'<img[^>]+data-src="([^"]+)"')
+            img_regex = re.compile(r'<img[^<>]+data-src="([^"<]+)"')
             for img_match in img_regex.finditer(content):
                 img_url = img_match.group(1)
                 if img_url not in images:
                     images.append(img_url)
 
             # 提取src属性
-            img_regex2 = re.compile(r'<img[^>]+src="([^"]+)"')
+            img_regex2 = re.compile(r'<img[^<>]+src="([^"<]+)"')
             for img_match in img_regex2.finditer(content):
                 img_url = img_match.group(1)
                 if not img_url.startswith('data:') and img_url not in images:
                     images.append(img_url)
 
-        content = re.sub(r'<script[^>]*>[\s\S]*?</script>', '', content, flags=re.IGNORECASE)
+        content = strip_elements(content, ('script',))
         plain_content = html_to_text(content) if content else ''
 
     __biz = params.get('__biz', 'unknown') if params else 'unknown'
@@ -725,6 +747,9 @@ def is_article_unavailable(html: str) -> bool:
     return get_unavailable_reason(html) is not None
 
 
+_SCRIPT_OPEN_RE = re.compile(r'<script', re.IGNORECASE)
+
+
 def get_unavailable_reason(html: str) -> Optional[str]:
     """
     Return human-readable reason if article is permanently unavailable, else None.
@@ -767,9 +792,12 @@ def get_unavailable_reason(html: str) -> Optional[str]:
                 if has_real_content:
                     # 进一步确认：检查关键字是否在 <body> 的前10KB可见区域
                     # 如果只在后面的 <script> 中出现，跳过
-                    import re
-                    body_match = re.search(r'<body[^>]*>(.*?)(?:<script|$)', html[:50000], re.DOTALL | re.IGNORECASE)
-                    if body_match and keyword not in body_match.group(1):
+                    head = html[:50000]
+                    body = next(iter_tags(head, 'body'), None)
+                    if body:
+                        script = _SCRIPT_OPEN_RE.search(head, body[0].end())
+                        body_text = head[body[0].end():script.start() if script else len(head)]
+                    if body and keyword not in body_text:
                         # 关键字不在body前部，可能是JS代码，跳过此marker
                         continue
             return reason
@@ -778,9 +806,8 @@ def get_unavailable_reason(html: str) -> Optional[str]:
     # 特征：HTML很小（<2KB）+ <title>标签包含此文字 = 独立错误页面
     # 必须同时满足两个条件，避免误判正常文章中包含这句话的情况
     if "该内容暂时无法查看" in html and len(html) < 2000:
-        import re
-        title_match = re.search(r'<title>(.*?)</title>', html, re.IGNORECASE)
-        if title_match and "该内容暂时无法查看" in title_match.group(1):
+        page_title = first_line_enclosed(html, 'title')
+        if page_title and "该内容暂时无法查看" in page_title:
             return "该内容暂时无法查看"
     
     # 特殊处理：空Vue应用（隐私设置的动态错误页面）
@@ -796,8 +823,8 @@ def get_unavailable_reason(html: str) -> Optional[str]:
             'class="rich_media_area_primary_inner' in html
         )
         # 如果没有内容容器，且title为空，是隐私限制页面
-        title_match = re.search(r'<title>(.*?)</title>', html, re.IGNORECASE)
-        if not has_content_container and title_match and not title_match.group(1).strip():
+        page_title = first_line_enclosed(html, 'title')
+        if not has_content_container and page_title is not None and not page_title.strip():
             return "根据作者隐私设置不可查看"
     
     return None

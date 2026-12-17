@@ -88,7 +88,7 @@ def _comp_cache_put(key, data_uri: str):
         _COMP_CACHE_BYTES -= len(_COMP_CACHE.pop(k))
 
 
-_IMG_TAG_RE = re.compile(r'<img\b[^>]*>', re.IGNORECASE)
+_IMG_TAG_RE = re.compile(r'<img\b[^<>]*>', re.IGNORECASE)
 _SRC_RE = re.compile(r'\bsrc="([^"]+)"', re.IGNORECASE)
 
 
